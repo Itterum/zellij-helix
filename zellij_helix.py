@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import time
 ROOT = Path(__file__).resolve().parent
 EDITOR_LABEL = "zellij-helix:editor"
 DIFF_LABEL = "zellij-helix:diff"
+LAZYGIT_LABEL = "zellij-helix:lazygit"
 CODEX_HOMES = {"work": ".codex", "personal": ".codex-personal"}
 
 
@@ -42,10 +44,14 @@ def codex_command():
 
 
 def git_diff(path):
-    path = Path(path).resolve(strict=True)
-    if not path.is_file():
+    path = Path(path).resolve()
+    exists = path.is_file()
+    if path.exists() and not exists:
         raise ValueError("Select a file to view its diff")
-    command = ["git", "--literal-pathspecs", "-c", "core.quotepath=false", "-C", str(path.parent)]
+    directory = next((parent for parent in path.parents if parent.is_dir()), None)
+    if directory is None:
+        raise ValueError(f"File does not exist: {path}")
+    command = ["git", "--literal-pathspecs", "-c", "core.quotepath=false", "-C", str(directory)]
     def run(*args):
         return subprocess.run(command + list(args), capture_output=True, encoding="utf-8", errors="replace", timeout=20)
     root = run("rev-parse", "--show-toplevel")
@@ -53,8 +59,13 @@ def git_diff(path):
         raise RuntimeError("This file is not in a Git repository: " + root.stderr.strip())
     head = run("rev-parse", "--verify", "HEAD")
     tracked = run("ls-files", "--error-unmatch", "--", str(path))
+    in_head = head.returncode == 0 and bool(run("ls-tree", "--name-only", "HEAD", "--", str(path)).stdout)
+    if not exists and not in_head:
+        if head.returncode != 0 and tracked.returncode == 0:
+            return "No saved content: file is absent and this repository has no HEAD yet.\n"
+        raise ValueError(f"File does not exist in the working tree or HEAD: {path}")
     flags = ["--no-pager", "diff", "--no-ext-diff", "--no-textconv", "--color=always"]
-    if head.returncode == 0 and tracked.returncode == 0:
+    if head.returncode == 0 and (tracked.returncode == 0 or in_head):
         result = run(*flags, "HEAD", "--", str(path))
     else:
         result = run(*flags, "--no-index", "--", os.devnull, str(path))
@@ -119,6 +130,115 @@ def selected_profile(session, explicit):
     return None
 
 
+def terminal_environment():
+    """Interactive sessions must not inherit a tool runner's monochrome output."""
+    environment = dict(os.environ)
+    environment.pop("NO_COLOR", None)
+    if not environment.get("TERM") or environment["TERM"] == "dumb":
+        environment["TERM"] = "xterm-256color"
+    if not environment.get("COLORTERM"):
+        environment["COLORTERM"] = "truecolor"
+    return environment
+
+
+def doctor(directory=".", session=None, editor=False, profile=None):
+    """Report local prerequisites without creating panes or changing configuration."""
+    counts = {"OK": 0, "WARN": 0, "ERROR": 0}
+    def report(status, message):
+        counts[status] += 1
+        print(f"[{status}] {message}")
+    def probe(command):
+        try:
+            result = subprocess.run(command, capture_output=True, encoding="utf-8",
+                                    errors="replace", timeout=5)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("timed out after 5 seconds") from None
+        output = (result.stdout or result.stderr).strip()
+        if result.returncode or not output:
+            raise RuntimeError(output.splitlines()[0][:200] if output else "no version output")
+        return output
+
+    print(f"zellij-helix doctor ({'editor' if editor else 'agent'} mode)")
+    report("OK" if sys.version_info >= (3, 10) else "ERROR",
+           f"Python {sys.version.split()[0]}: {sys.executable} (requires 3.10+)")
+    project = Path(directory).resolve()
+    report("OK" if project.is_dir() else "ERROR", f"Project directory: {project}")
+    if editor and profile:
+        report("ERROR", "--profile selects Codex configuration and cannot be used with --editor")
+    if not editor:
+        session = session or os.environ.get("ZELLIJ_SESSION_NAME") or project.name or "workspace"
+        try:
+            chosen = selected_profile(session, profile)
+            home = codex_home(chosen)
+            if home.exists() and not home.is_dir():
+                raise ValueError(f"{home} is not a directory")
+            source = chosen or ("CODEX_HOME" if os.environ.get("CODEX_HOME") else "default")
+            report("OK" if home.is_dir() else "WARN", f"Codex home ({source}): {home}" +
+                   ("" if home.is_dir() else " (missing; set up Codex before use)"))
+            config = home / "config.toml"
+            report("OK", f"Codex config: {config}" + ("" if config.is_file() else " (absent; defaults apply)"))
+        except (OSError, ValueError) as error:
+            report("ERROR", f"Codex home: {error}")
+
+    tools = (("zellij", True, "workspace"), ("yazi", True, "file browser"),
+             ("git", True, "Git integration"), ("codex", not editor, "agent mode"),
+             ("hx", editor, "Helix editing"), ("less", False, "g x diff"),
+             ("lazygit", False, "g l Git interface"))
+    for name, required, purpose in tools:
+        failure = "ERROR" if required else "WARN"
+        program = shutil.which(name)
+        if not program:
+            hint = " (included with Git for Windows)" if name == "less" and os.name == "nt" else ""
+            report(failure, f"{name}: not on PATH; install it for {purpose}{hint}")
+            continue
+        if os.name != "nt" and Path(program).suffix.lower() in {".exe", ".cmd", ".bat"}:
+            report(failure, f"{name}: {program}; install a native Linux tool for WSL")
+            continue
+        try:
+            command = codex_command() if name == "codex" else [program]
+            output = probe([*command, "--version"])
+            version = re.search(r"\b(\d+)\.(\d+)\.(\d+)", output)
+            if version is None and not (name == "less" and re.search(r"^less\s+\d+", output, re.MULTILINE)):
+                raise RuntimeError("unrecognized version output: " + output.splitlines()[0][:120])
+            detail = version.group(0) if version else output.splitlines()[0][:120]
+            status, hint = "OK", ""
+            if name == "zellij" and (version is None or tuple(map(int, version.groups())) < (0, 46, 1)):
+                status, hint = "ERROR", "; requires Zellij 0.46.1+"
+            elif name == "yazi" and (version is None or version.group(0) != "26.9.1"):
+                status, hint = "WARN", "; bundled plugins were tested with Yazi 26.9.1"
+            report(status, f"{name}: {detail} -- {program}{hint}")
+        except (OSError, RuntimeError) as error:
+            report(failure, f"{name}: {error} -- {program}")
+            continue
+        if name == "zellij":
+            try:
+                setup = probe([program, "setup", "--check"])
+                path = re.search(r'^\[LOOKING FOR CONFIG FILE FROM\]:\s*"(.+)"', setup, re.MULTILINE)
+                if path:
+                    config = Path(path.group(1))
+                    report("OK", f"Zellij config: {config}" +
+                           ("" if config.is_file() else " (absent; defaults apply)"))
+                else:
+                    report("WARN", "Zellij config path unavailable; run zellij setup --check")
+            except (OSError, RuntimeError) as error:
+                report("ERROR", f"Zellij configuration check: {error}")
+
+    yazi = ROOT / "yazi"
+    files = ("yazi.toml", "keymap.toml", "theme.toml", "init.lua",
+             "plugins/git.yazi/main.lua", "plugins/zellij-open.yazi/main.lua",
+             "plugins/vcs-files.yazi/main.lua", "plugins/jump-to-char.yazi/main.lua")
+    missing = [name for name in files if not (yazi / name).is_file()]
+    report("ERROR" if missing else "OK", f"Bundled Yazi config: {yazi}" +
+           ("; missing: " + ", ".join(missing) if missing else ""))
+    config_base = (Path(os.environ.get("APPDATA") or Path.home() / "AppData/Roaming") if os.name == "nt"
+                   else Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"))
+    config = config_base / "helix/config.toml"
+    report("OK", f"Helix config: {config}" + ("" if config.is_file() else " (absent; defaults apply)"))
+    print(f"\n{counts['ERROR']} error(s), {counts['WARN']} warning(s). " +
+          ("Fix errors before launching." if counts["ERROR"] else "Launch prerequisites are available."))
+    return 1 if counts["ERROR"] else 0
+
+
 def layout(directory, editor=False, profile=None):
     """Quote KDL strings as JSON; commands and paths never pass through a shell."""
     directory = str(directory)
@@ -172,14 +292,15 @@ def launch(directory, session=None, editor=False, profile=None):
             # Keep a saved session's panes and add the requested workspace; a
             # layout passed straight to attach is ignored during resurrection.
             restored = subprocess.run([program, "attach", "--create-background", session],
-                                      capture_output=True, encoding="utf-8", errors="replace", timeout=20)
+                                      capture_output=True, encoding="utf-8", errors="replace", timeout=20,
+                                      env=terminal_environment())
             if restored.returncode:
                 raise RuntimeError(restored.stderr.strip() or restored.stdout.strip())
             zellij("new-tab", "--layout-string", kdl, session=session)
             command = [program, "attach", session]
         else:
             command = [program, "--layout-string", kdl, "attach", "--create", session]
-    result = subprocess.run(command)
+    result = subprocess.run(command, env=terminal_environment())
     if result.returncode:
         raise RuntimeError(f"Zellij exited with code {result.returncode}")
     return {"session": session}
@@ -199,7 +320,8 @@ def review_file(anchor, paths, mode="edit"):
     primary = next((p for p in panes if pane_id(p) == anchor and not p["exited"]), None)
     if primary is None:
         raise RuntimeError("The linked Zellij workspace pane is no longer available")
-    label = EDITOR_LABEL if mode == "edit" else DIFF_LABEL
+    label = {"edit": EDITOR_LABEL, "diff": DIFF_LABEL, "lazygit": LAZYGIT_LABEL}[mode]
+    floating = mode != "edit"
     tool = next((p for p in panes if p["tab_id"] == primary["tab_id"]
                  and p["title"] == label and not p["exited"]), None)
     if mode == "edit" and os.environ.get("ZELLIJ_HELIX_EDITOR") == "1":
@@ -207,6 +329,11 @@ def review_file(anchor, paths, mode="edit"):
     if mode == "diff":
         key = f"zellij:{os.environ.get('ZELLIJ_SESSION_NAME')}:{anchor}"
         command = diff_command(key, paths)
+    elif mode == "lazygit":
+        program = shutil.which("lazygit")
+        if not program:
+            raise RuntimeError("lazygit is not on PATH. Install it to use g l.")
+        command = [program]
     else:
         open_command(paths)
         program = shutil.which("hx")
@@ -217,15 +344,26 @@ def review_file(anchor, paths, mode="edit"):
         block = pane_id(tool)
         if mode == "edit":
             open_files(block, paths)
-        else:
+        elif mode == "diff":
             zellij("send-keys", "--pane-id", block, "Ctrl g", "R", "g")
     else:
         zellij("focus-pane-id", anchor)
-        block = zellij("new-pane", "--tab-id", str(primary["tab_id"]), "--direction", "down",
+        placement = (["--floating", "--x", "5%", "--y", "5%", "--width", "90%", "--height", "90%"]
+                     if floating else ["--direction", "down"])
+        block = zellij("new-pane", "--tab-id", str(primary["tab_id"]), *placement,
                        "--name", label, "--close-on-exit", "--no-focus", "--cwd",
-                       primary.get("pane_cwd") or str(Path(paths[0]).parent), "--", *command)
+                       (str(Path(paths[0]).resolve()) if mode == "lazygit" else
+                        primary.get("pane_cwd") or str(Path(paths[0]).parent)), "--", *command)
+    if floating and tool is not None:
+        # Also migrate diff panes opened before floating tools were introduced.
+        if tool["is_fullscreen"]:
+            zellij("toggle-fullscreen", "--pane-id", block)
+        if not tool["is_floating"]:
+            zellij("toggle-pane-embed-or-floating", "--pane-id", block)
+            zellij("change-floating-pane-coordinates", "--pane-id", block,
+                   "--x", "5%", "--y", "5%", "--width", "90%", "--height", "90%")
     zellij("focus-pane-id", block)
-    if block != anchor:
+    if not floating and block != anchor:
         current = next(p for p in zellij("list-panes", "--json", as_json=True)
                        if not p["is_plugin"] and pane_id(p) == block)
         if not current["is_fullscreen"]:
@@ -296,7 +434,11 @@ def run_pane():
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    diagnosing = sys.argv[1:2] == ["doctor"]
+    parser = argparse.ArgumentParser(
+        prog="zellij-helix doctor" if diagnosing else None,
+        description="Check local tools and configuration without launching a workspace." if diagnosing else __doc__,
+        epilog=None if diagnosing else "Run zellij-helix doctor [DIRECTORY] to check your setup.")
     parser.add_argument("directory", nargs="?", default=".")
     parser.add_argument("--session", help="Zellij session name (current session or project directory name by default)")
     parser.add_argument("--editor", action="store_true", help="start with Helix instead of Codex")
@@ -304,13 +446,21 @@ def main():
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--open", nargs="+", metavar="FILE", help=argparse.SUPPRESS)
     actions.add_argument("--diff", nargs="+", metavar="FILE", help=argparse.SUPPRESS)
-    args = parser.parse_args()
+    actions.add_argument("--lazygit", metavar="DIRECTORY", help=argparse.SUPPRESS)
+    args = parser.parse_args(sys.argv[2:] if diagnosing else None)
     try:
-        if args.open or args.diff:
+        if diagnosing:
+            if args.open or args.diff or args.lazygit is not None:
+                parser.error("doctor cannot be combined with file actions")
+            return doctor(args.directory, session=args.session, editor=args.editor, profile=args.profile)
+        if args.open or args.diff or args.lazygit is not None:
             anchor = os.environ.get("ZELLIJ_HELIX_ANCHOR")
             if not anchor:
                 raise RuntimeError("No linked workspace pane. Launch Yazi through zellij-helix.")
-            review_file(anchor, args.open or args.diff, mode="diff" if args.diff else "edit")
+            if args.lazygit is not None:
+                review_file(anchor, [args.lazygit], mode="lazygit")
+            else:
+                review_file(anchor, args.open or args.diff, mode="diff" if args.diff else "edit")
         else:
             print(json.dumps(launch(args.directory, args.session, editor=args.editor, profile=args.profile), indent=2))
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:

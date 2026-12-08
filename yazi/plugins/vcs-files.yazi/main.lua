@@ -1,6 +1,7 @@
 --- @since 26.8.15
+-- Locally adapted for unborn repositories, deleted files and literal file names.
 
-local root = ya.sync(function() return cx.active.current.cwd end)
+local root = ya.sync(function() return Url(tostring(cx.active.current.cwd.path)) end)
 
 local function fail(content)
 	return ya.notify { title = "VCS Files", content = tostring(content), timeout = 5, level = "error" }
@@ -16,7 +17,7 @@ local function output(root, args)
 	elseif not output.status.success then
 		return nil, Err("Failed to run `git %s`, stderr: %s", table.concat(args, " "), output.stderr)
 	else
-		return output.stdout:gmatch("[^\r\n]+")
+		return output.stdout:gmatch("[^%z]+")
 	end
 end
 
@@ -45,12 +46,14 @@ end
 local function entry()
 	local root = root()
 
-	local tracked, err = output(root, { "diff", "--name-only", "--relative", "HEAD" })
+	-- --cached works against the empty tree before the first commit.
+	local head = output(root, { "rev-parse", "--verify", "HEAD" })
+	local tracked, err = output(root, { "diff", "--name-only", "--relative", "--no-renames", "-z", head and "HEAD" or "--cached" })
 	if err then
 		return fail(err)
 	end
 
-	local untracked, err = output(root, { "ls-files", "--others", "--exclude-standard" })
+	local untracked, err = output(root, { "ls-files", "--others", "--exclude-standard", "-z" })
 	if err then
 		return fail(err)
 	end
@@ -63,10 +66,9 @@ local function entry()
 	local files = {}
 	for line in merge(tracked, untracked) do
 		local url = cwd:join(line)
-		local cha = fs.cha(url, true)
-		if cha then
-			files[#files + 1] = File { url = url, cha = cha }
-		end
+		-- Deleted paths still need selectable entries so g x can show their diff.
+		local cha = fs.cha(url, true) or Cha { mode = tonumber("100644", 8) }
+		files[#files + 1] = File { url = url, cha = cha }
 	end
 
 	local dir = File { url = cwd, cha = Cha { mode = tonumber("100644", 8) } }

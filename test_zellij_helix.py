@@ -10,9 +10,10 @@ from unittest.mock import patch
 import zellij_helix as backend
 
 
-def pane(number, tab, title, fullscreen=False):
+def pane(number, tab, title, fullscreen=False, floating=False):
     return {"id": number, "tab_id": tab, "title": title, "is_plugin": False,
-            "exited": False, "is_fullscreen": fullscreen, "pane_cwd": str(backend.ROOT)}
+            "exited": False, "is_fullscreen": fullscreen, "is_floating": floating,
+            "pane_cwd": str(backend.ROOT)}
 
 
 class ZellijTests(unittest.TestCase):
@@ -100,6 +101,74 @@ class ZellijTests(unittest.TestCase):
             self.assertEqual(backend.review_file("0", ["file.txt"]), "terminal_2")
             opened.assert_called_once_with("terminal_2", ["file.txt"])
             self.assertFalse(any(args[0] in ("new-pane", "toggle-fullscreen") for args, _ in call.call_args_list))
+
+    def test_git_tools_open_centered_floating_panes(self):
+        for mode, label, command in (("diff", "zellij-helix:diff", ["less", "snapshot.patch"]),
+                                     ("lazygit", "zellij-helix:lazygit", ["lazygit"])):
+            with self.subTest(mode=mode):
+                calls = []
+                panes = [pane(0, 1, "Helix")]
+                def action(*args, **kwargs):
+                    calls.append(args)
+                    if args[0] == "list-panes":
+                        return panes
+                    if args[0] == "new-pane":
+                        panes.append(pane(2, 1, label, floating=True))
+                        return "terminal_2"
+                    return ""
+                with patch.object(backend, "zellij", side_effect=action), \
+                     patch.object(backend, "diff_command", return_value=command), \
+                     patch.object(backend.shutil, "which", return_value="lazygit"), \
+                     patch.dict(os.environ, {"ZELLIJ_HELIX_EDITOR": "1"}):
+                    self.assertEqual(backend.review_file("0", [str(backend.ROOT)], mode=mode), "terminal_2")
+                create = next(c for c in calls if c[0] == "new-pane")
+                for flag, value in (("--tab-id", "1"), ("--name", label), ("--x", "5%"),
+                                    ("--y", "5%"), ("--width", "90%"), ("--height", "90%")):
+                    self.assertEqual(create[create.index(flag) + 1], value)
+                self.assertIn("--floating", create)
+                self.assertIn("--close-on-exit", create)
+                self.assertEqual(list(create[create.index("--") + 1:]), command)
+                self.assertFalse(any(c[0] == "toggle-fullscreen" for c in calls))
+
+    def test_git_tools_reuse_only_their_tab_and_refresh_diff(self):
+        for mode, label in (("diff", "zellij-helix:diff"), ("lazygit", "zellij-helix:lazygit")):
+            with self.subTest(mode=mode):
+                panes = [pane(0, 1, "Codex"), pane(8, 2, label, floating=True),
+                         pane(2, 1, label, floating=True)]
+                with patch.object(backend, "zellij", return_value=panes) as action, \
+                     patch.object(backend, "diff_command", return_value=["less", "snapshot.patch"]), \
+                     patch.object(backend.shutil, "which", return_value="lazygit"):
+                    self.assertEqual(backend.review_file("0", [str(backend.ROOT)], mode=mode), "terminal_2")
+                calls = [c.args for c in action.call_args_list]
+                self.assertIn(("focus-pane-id", "terminal_2"), calls)
+                self.assertFalse(any(c[0] in ("new-pane", "toggle-fullscreen") for c in calls))
+                self.assertEqual(any(c[0] == "send-keys" for c in calls), mode == "diff")
+
+    def test_existing_maximized_diff_converts_to_floating(self):
+        panes = [pane(0, 1, "Codex"), pane(2, 1, backend.DIFF_LABEL, fullscreen=True)]
+        with patch.object(backend, "zellij", return_value=panes) as action, \
+             patch.object(backend, "diff_command", return_value=["less", "snapshot.patch"]):
+            self.assertEqual(backend.review_file("0", ["file.txt"], mode="diff"), "terminal_2")
+        calls = [c.args for c in action.call_args_list]
+        self.assertIn(("toggle-fullscreen", "--pane-id", "terminal_2"), calls)
+        self.assertIn(("toggle-pane-embed-or-floating", "--pane-id", "terminal_2"), calls)
+        self.assertFalse(any(c[0] == "new-pane" for c in calls))
+
+    def test_missing_lazygit_does_not_create_a_pane(self):
+        with patch.object(backend, "zellij", return_value=[pane(0, 1, "Codex")]) as action, \
+             patch.object(backend.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "lazygit is not on PATH"):
+                backend.review_file("0", [str(backend.ROOT)], mode="lazygit")
+        self.assertFalse(any(c.args[0] == "new-pane" for c in action.call_args_list))
+
+    def test_cli_routes_lazygit_from_yazi_without_launching_a_workspace(self):
+        with patch("sys.argv", ["zellij-helix", "--lazygit", str(backend.ROOT)]), \
+             patch.dict(os.environ, {"ZELLIJ_HELIX_ANCHOR": "terminal_7"}), \
+             patch.object(backend, "review_file", return_value="terminal_9") as review, \
+             patch.object(backend, "launch") as launch:
+            self.assertEqual(backend.main(), 0)
+            review.assert_called_once_with("terminal_7", [str(backend.ROOT)], mode="lazygit")
+            launch.assert_not_called()
 
     def test_profile_name_and_explicit_precedence(self):
         with tempfile.TemporaryDirectory() as directory:

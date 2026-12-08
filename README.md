@@ -31,6 +31,18 @@ zellij-helix D:\Projects\my-project
 The installer adds this checkout to your user PATH. Restart other open terminals
 to refresh PATH. Keep the checkout on disk; rerun the installer after moving it.
 
+To keep colors in new PowerShell panes of already-running Zellij sessions:
+
+```powershell
+.\install-command.ps1 -ConfigurePowerShell
+```
+
+This adds a managed hook before Starship in your current-user PowerShell profile
+and backs up the previous profile. Inside Zellij it removes `NO_COLOR`, replaces
+missing/`dumb` TERM with `xterm-256color`, and enables ANSI output. Outside Zellij
+the hook leaves your environment alone. Run the same option after moving this
+checkout. New sessions launched by zellij-helix also get a color-capable environment.
+
 Linux / WSL:
 
 ```bash
@@ -59,6 +71,28 @@ from inside Zellij must already exist.
 You can use any compatible terminal, or Zellij's own window:
 `zellij terminal --create work`, then `zellij-helix .` inside it.
 
+## Diagnose your setup
+
+```sh
+zellij-helix doctor
+zellij-helix doctor . --profile personal
+zellij-helix doctor . --editor
+```
+
+Doctor reports tool versions and executable paths, the project directory,
+the effective Codex home, and configuration paths. It uses the same profile
+and `--session` selection rules as launch. It only checks the local setup:
+it does not open a workspace, change settings, check authentication, or send
+model requests.
+
+`ERROR` blocks the selected mode and returns exit code 1; warnings alone return
+0. Helix is required with `--editor`; Codex is required in agent mode. Missing
+`less` (diff) or `lazygit` only warns. Yazi versions other than the tested
+26.9.1 also warn. Each tool command has a five-second timeout.
+
+`doctor` is reserved as the first argument; use `zellij-helix ./doctor` to
+launch a project directory named `doctor`.
+
 ## Everyday use
 
 | Action | Keys / command |
@@ -66,15 +100,15 @@ You can use any compatible terminal, or Zellij's own window:
 | Choose a file in Yazi | `j` / `k` or arrows |
 | Open a file / enter a directory | Enter or `o` |
 | Create a file / directory | `a`; end the name with `/` for a directory |
-| Show selected file's Git diff | `g`, then `x` |
-| Show changed / new files in Yazi | `g`, then `v`; Ctrl+S returns to the normal directory |
+| Show selected file's Git diff in a floating pane | `g`, then `x` |
+| Open / return to Lazygit in a floating pane | `g`, then `l` |
+| Show changed / new / deleted files in Yazi | `g`, then `v`; Ctrl+S returns to the normal directory |
 | Jump to filename's first letter | `g`, then `j`, then the letter |
 | Save in Helix / select a buffer | `:w` / Space, then `b` |
 | Maximize / restore a pane | Ctrl+P, then `f` |
 | Terminal below / to the right | Ctrl+P, then `d` / `r` |
 | Session manager / detach | Ctrl+O, then `w` / `d` |
 | Lock / unlock Zellij shortcuts | Ctrl+G |
-| Open Lazygit from a project terminal | `zellij run --floating --close-on-exit -- lazygit` |
 
 Zellij shortcuts above assume the default keybinding preset. Your global
 configuration is used as-is. The launcher does not change terminal settings.
@@ -82,15 +116,28 @@ configuration is used as-is. The launcher does not change terminal settings.
 The initial split is 75% / 25%. In agent mode, selecting a file creates or reuses
 one Helix pane in that tab and maximizes it. In `--editor` mode, files open in
 the existing editor without changing the split. Unsaved buffers are preserved.
-Git diff uses one reusable maximized pane. Other programs keep running while
-a tool is maximized. Use Ctrl+P, then `f` to return to the layout, or `q` to quit
-the diff viewer. Each workspace has its own tab and tools.
+Git diff and Lazygit each use a reusable floating pane, centered at 90% of
+the tab's width and height. Other programs keep running underneath. Exit
+the tool with `q` to close its pane and return to the layout. Ctrl+P, then `w`
+hides / shows floating panes without stopping them; the corresponding Yazi
+shortcut also brings a hidden tool back. Each workspace has its own tab and tools.
 
 Diff compares saved files with HEAD, including staged and unstaged changes;
 untracked files are shown as additions. Unsaved Helix buffers are not included.
+Deleted files remain selectable in `g`, `v`; `g`, `x` shows their removed
+content, while normal opening displays a notice. The list also works before
+the first commit, showing staged additions and untracked files. Renames are
+listed as the deleted old path and added new path. Repeat `g`, `v` to refresh.
 Press `g`, `x` again to refresh the snapshot. Snapshots are stored under
 `%LocalAppData%\zellij-helix\diffs` on Windows or
 `${XDG_CACHE_HOME:-~/.cache}/zellij-helix/diffs` on Linux.
+
+Lazygit is optional: install `lazygit` on PATH to use `g`, `l`. It starts
+in Yazi's current directory, including when no file is selected. Use its
+interface to inspect staged / unstaged changes and manage the repository.
+Repeated `g`, `l` returns to the running instance, preserving its state and
+repository. To open another repository after navigating Yazi, quit Lazygit
+with `q` first, then invoke it again.
 
 Yazi uses the bundled config and [plugins](yazi/plugins/README.md); Helix uses
 your existing configuration. File names containing double quotes or control
@@ -127,6 +174,10 @@ hx --health python
 
 ## Development and checks
 
+[GitHub Actions](.github/workflows/tests.yml) runs the portable Python/Git tests
+on Windows and Linux with Python 3.10 and 3.14 for pushes and pull requests;
+manual runs are also available. Native UI integration remains opt-in below.
+
 ```sh
 python -m unittest -v
 ```
@@ -137,12 +188,19 @@ Real Zellij/Helix/Yazi integration on Linux:
 ZELLIJ_HELIX_INTEGRATION=1 python3 -m unittest -v
 ```
 
-The integration check uses a Linux PTY and only creates/deletes its own uniquely
-named session. Codex is replaced by an idle local process; no model request is
-sent. Both layouts, file reuse, unsaved buffers, literal names, diff refresh,
-profiles and isolation between tabs are covered. A native Windows smoke check
-has also verified Yazi opening files in the existing Helix pane; the full
-integration test currently runs on Linux.
+Native Windows floating-tool integration:
+
+```powershell
+$env:ZELLIJ_HELIX_INTEGRATION = '1'
+python -m unittest -v
+Remove-Item Env:ZELLIJ_HELIX_INTEGRATION
+```
+
+Integration checks need `lazygit` as well as the base tools. Each check only
+creates/deletes its own uniquely named session; no model request is sent.
+Linux uses a PTY and covers both layouts, file reuse, unsaved buffers, literal
+names, profiles and isolation between tabs. Windows checks the Yazi shortcuts,
+floating geometry, diff refresh, hidden-pane reuse, closing and reopening.
 
 ## License and origin
 
