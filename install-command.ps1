@@ -13,4 +13,4 @@ if ($repoPath -notin ($env:Path -split ';')) {
 }
 
 Write-Host 'Installed: zellij-helix .'
-Write-Host 'Restart other open terminals/Rex to refresh their PATH.'
+Write-Host 'Restart other open terminals to refresh their PATH.'

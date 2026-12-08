@@ -102,7 +102,7 @@ class ZellijIntegrationTests(unittest.TestCase):
                     homes = root / "homes"
                     (homes / ".codex").mkdir(parents=True)
                     (homes / ".codex-personal").mkdir()
-                    with patch.object(common, "codex_command", return_value=idle), \
+                    with patch.object(backend, "codex_command", return_value=idle), \
                          patch.object(Path, "home", return_value=homes):
                         created = backend.launch(root, session, profile="personal")
                     tab = int(created["tab"])
@@ -122,7 +122,7 @@ class ZellijIntegrationTests(unittest.TestCase):
                         wait(lambda: "AGENT_UNSAVED_MODIFIED" in screen(tool))
                         self.assertTrue(next(p for p in panes() if backend.pane_id(p) == tool)["is_fullscreen"])
                         self.assertEqual(len([p for p in panes() if p["tab_id"] == tab]), 3)
-                        with patch.object(common, "codex_command", return_value=idle):
+                        with patch.object(backend, "codex_command", return_value=idle):
                             another = backend.launch(root, session)
                         another_tab = int(another["tab"])
                         wait(lambda: any(p["tab_id"] == another_tab and p["title"] == "Codex" for p in panes()))

@@ -3,6 +3,7 @@ import io
 import os
 from pathlib import Path
 import tempfile
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +16,48 @@ def pane(number, tab, title, fullscreen=False):
 
 
 class ZellijTests(unittest.TestCase):
+    def test_saved_session_does_not_count_as_a_running_server(self):
+        dead = subprocess.CompletedProcess([], 1, stdout="", stderr="There is no active session!")
+        saved = subprocess.CompletedProcess([], 0, stdout="saved\n", stderr="")
+        done = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch.dict(os.environ, {}, clear=True), \
+             patch.object(backend.shutil, "which", return_value="zellij"), \
+             patch.object(backend, "layout", return_value="layout {}"), \
+             patch.object(backend.subprocess, "run", side_effect=[dead, saved, done, done]) as run, \
+             patch.object(backend, "zellij") as action:
+            backend.launch(backend.ROOT, "saved", editor=True)
+            self.assertEqual(run.call_args_list[0].args[0][1:4], ["--session", "saved", "action"])
+            self.assertEqual(run.call_args_list[2].args[0], ["zellij", "attach", "--create-background", "saved"])
+            action.assert_called_once_with("new-tab", "--layout-string", "layout {}", session="saved")
+
+    def test_primary_resurrection_keeps_the_new_entrypoint_and_profile(self):
+        with patch("sys.argv", ["zellij_helix.py", "primary", "--codex-home", "personal-home", ".", "--", "hx"]), \
+             patch.dict(os.environ, {"ZELLIJ_SESSION_NAME": "test", "ZELLIJ_PANE_ID": "0"}), \
+             patch.object(backend, "zellij") as action, \
+             patch.object(backend.os, "name", "nt"), \
+             patch.object(backend.os, "chdir"), \
+             patch.object(backend.subprocess, "call", return_value=0):
+            with self.assertRaises(SystemExit):
+                backend.run_pane()
+            self.assertEqual(action.call_args.args[:3], ("set-resurrect-command", "--pane-id", "0"))
+            self.assertIn(str(backend.ROOT / "zellij_helix.py"), action.call_args.args)
+            self.assertIn("--internal-pane", action.call_args.args)
+            self.assertIn("personal-home", action.call_args.args)
+
+    def test_files_wrapper_finds_primary_after_restoring_extra_panes(self):
+        panes = [pane(0, 1, "Codex"), pane(1, 1, "Files"), pane(2, 1, "Terminal")]
+        panes[0]["terminal_command"] = "python zellij_helix.py --internal-pane primary . -- codex"
+        with patch("sys.argv", ["zellij_helix.py", "files", "--yazi", "yazi", "."]), \
+             patch.object(backend, "zellij", return_value=panes), \
+             patch.dict(os.environ, {"ZELLIJ_PANE_ID": "1"}), \
+             patch.object(backend.time, "monotonic", side_effect=[0, 11]), \
+             patch.object(backend.os, "name", "nt"), \
+             patch.object(backend.os, "chdir"), \
+             patch.object(backend.subprocess, "call", return_value=42):
+            with self.assertRaises(SystemExit) as stopped:
+                backend.run_pane()
+            self.assertEqual(stopped.exception.code, 42)
+
     def test_files_wrapper_can_rebind_to_existing_anchor_with_extra_panes(self):
         panes = [pane(0, 1, "Codex"), pane(1, 1, "Files"), pane(2, 1, "Terminal")]
         with patch("sys.argv", ["zellij_helix.py", "files", "--anchor", "terminal_0", "--yazi", "yazi", "."]), \
@@ -32,6 +75,7 @@ class ZellijTests(unittest.TestCase):
         with patch("sys.argv", ["zellij_helix.py", "primary", ".", "--", "hx"]), \
              patch.object(backend.os, "name", "nt"), \
              patch.object(backend.os, "chdir"), \
+             patch.object(backend, "zellij"), \
              patch.object(backend.os, "execvpe", side_effect=AssertionError("Windows exec detaches the child")), \
              patch.object(backend.subprocess, "call", return_value=42) as child:
             with self.assertRaises(SystemExit) as stopped:

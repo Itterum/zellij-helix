@@ -160,13 +160,25 @@ def launch(directory, session=None, editor=False, profile=None):
         tab = zellij("new-tab", "--layout-string", kdl, session=session)
         return {"session": session, "tab": tab}
     program = shutil.which("zellij")
-    active = subprocess.run([program, "list-sessions", "--short", "--no-formatting"],
+    active = subprocess.run([program, "--session", session, "action", "list-tabs", "--json"],
                             capture_output=True, encoding="utf-8", errors="replace", timeout=20)
-    if active.returncode == 0 and session in active.stdout.splitlines():
+    if active.returncode == 0 and active.stdout.strip():
         zellij("new-tab", "--layout-string", kdl, session=session)
         command = [program, "attach", session]
     else:
-        command = [program, "--layout-string", kdl, "attach", "--create", session]
+        saved = subprocess.run([program, "list-sessions", "--short", "--no-formatting"],
+                               capture_output=True, encoding="utf-8", errors="replace", timeout=20)
+        if saved.returncode == 0 and session in saved.stdout.splitlines():
+            # Keep a saved session's panes and add the requested workspace; a
+            # layout passed straight to attach is ignored during resurrection.
+            restored = subprocess.run([program, "attach", "--create-background", session],
+                                      capture_output=True, encoding="utf-8", errors="replace", timeout=20)
+            if restored.returncode:
+                raise RuntimeError(restored.stderr.strip() or restored.stdout.strip())
+            zellij("new-tab", "--layout-string", kdl, session=session)
+            command = [program, "attach", session]
+        else:
+            command = [program, "--layout-string", kdl, "attach", "--create", session]
     result = subprocess.run(command)
     if result.returncode:
         raise RuntimeError(f"Zellij exited with code {result.returncode}")
@@ -175,7 +187,8 @@ def launch(directory, session=None, editor=False, profile=None):
 
 def open_files(block, paths):
     command = open_command(paths)
-    zellij("send-keys", "--pane-id", block, "Esc", "Esc", ":")
+    zellij("send-keys", "--pane-id", block, "Esc", "Esc")
+    zellij("send-keys", "--pane-id", block, ":")
     zellij("paste", "--pane-id", block, command[1:])
     zellij("send-keys", "--pane-id", block, "Enter")
 
@@ -246,6 +259,11 @@ def run_pane():
             if args.anchor:
                 requested = args.anchor.removeprefix("terminal_")
                 others = [p for p in others if str(p["id"]) == requested and not p["exited"]]
+            elif len(others) > 1:
+                originals = [p for p in others if "zellij_helix.py" in (p.get("terminal_command") or "")
+                             and "--internal-pane primary" in (p.get("terminal_command") or "")]
+                if originals:
+                    others = originals
             if len(others) == 1:
                 break
             if time.monotonic() >= end:
@@ -260,6 +278,16 @@ def run_pane():
         })
         command = [args.yazi, args.directory]
     os.chdir(args.directory)
+    if os.environ.get("ZELLIJ_SESSION_NAME") and os.environ.get("ZELLIJ_PANE_ID") is not None:
+        # Persist the bootstrap, including the profile and bridge setup, rather
+        # than letting resurrection start a bare Codex/Helix/Yazi process.
+        bootstrap = list(sys.argv[1:])
+        if args.role == "files" and "--anchor" in bootstrap:
+            index = bootstrap.index("--anchor")
+            del bootstrap[index:index + 2]  # Pane IDs may change on resurrection.
+        zellij("set-resurrect-command", "--pane-id", os.environ["ZELLIJ_PANE_ID"],
+               "--cwd", os.getcwd(), "--", sys.executable, str(ROOT / "zellij_helix.py"),
+               "--internal-pane", *bootstrap)
     if os.name == "nt":
         # Windows exec starts a replacement child but exits this process. Keep
         # the wrapper alive so Zellij does not close its pane under that child.
