@@ -1,0 +1,13 @@
+[git]
+unstaged = { fg = "yellow" }
+staged = { fg = "green" }
+added = { fg = "green" }
+untracked = { fg = "magenta" }
+deleted = { fg = "red" }
+unstaged_sign = " M "
+staged_sign = " S "
+added_sign = " A "
+untracked_sign = " ? "
+deleted_sign = " D "
+updated_sign = " U "
+ignored_sign = " I "

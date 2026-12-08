@@ -1,0 +1,14 @@
+[mgr]
+ratio = [0, 1, 0]
+sort_dir_first = true
+show_hidden = true
+
+[[plugin.prepend_fetchers]]
+url = "*"
+run = "git"
+group = "git"
+
+[[plugin.prepend_fetchers]]
+url = "*/"
+run = "git"
+group = "git"

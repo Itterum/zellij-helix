@@ -1,0 +1,19 @@
+# Optional Python settings: merge into %AppData%\helix\languages.toml.
+# Linux: ~/.config/helix/languages.toml (or $XDG_CONFIG_HOME/helix/languages.toml).
+# Install tools first: npm install -g pyright; uv tool install ruff
+[language-server.pyright]
+command = "pyright-langserver"
+args = ["--stdio"]
+
+[language-server.pyright.config.python.analysis]
+typeCheckingMode = "basic"
+
+[language-server.ruff]
+command = "ruff"
+args = ["server"]
+
+[[language]]
+name = "python"
+language-servers = ["pyright", { name = "ruff", except-features = ["hover"] }]
+formatter = { command = "ruff", args = ["format", "--stdin-filename", "%{buffer_name}", "-"] }
+auto-format = true
