@@ -3,3 +3,5 @@ __pycache__/
 /zellij helix test */
 /artifacts/
 /docs/superpowers/
+/zellij/plugins/*.wasm
+/zellij/session-sidebar/target/

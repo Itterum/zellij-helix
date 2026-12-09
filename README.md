@@ -95,6 +95,35 @@ launch a project directory named `doctor`.
 
 ## Everyday use
 
+Optional Zellij plugins (Rust/Cargo is needed to build the session sidebar):
+
+```sh
+rustup target add wasm32-wasip1
+python zellij/install_plugins.py
+```
+
+Use `python3` on Linux/WSL. Install separately in each environment. The installer
+downloads checksum-pinned [Harpoon v0.3.1](https://github.com/Nacho114/harpoon),
+builds this project's small session sidebar, backs up the Zellij config and adds
+two session-mode bindings. Set `ZELLIJ_CONFIG_FILE` for a non-default config.
+Re-run after moving the checkout. WASM files are local and are not tracked in Git.
+
+New workspaces show sessions on the left, Codex/Helix in the center and Yazi on
+the right. Existing tabs retain their layout. `Ctrl+T`, `n` creates a tab with
+the session sidebar, terminal and Yazi. Without the sidebar plugin, the original
+workspace layout is used.
+
+- `Ctrl+O`, then `e`: focus sessions; `j`/`k` or arrows select, `Enter` switches,
+  `Esc` returns to the main pane. Click a session to switch. `*` marks the
+  current session. The list includes running and saved sessions and refreshes every five seconds.
+- `Ctrl+O`, then `h`: Harpoon opens in a floating pane. `a` bookmarks the
+  previously focused pane, `A` adds all panes, `j`/`k` selects a bookmark,
+  `Enter` jumps to it, `d` removes the bookmark, `Esc` closes Harpoon.
+
+Approve Zellij's permission prompts with `y` when the plugins first open.
+The sidebar reads and changes Zellij state and runs `zellij list-sessions`
+directly to refresh the list. It does not invoke a shell, change bindings or select Codex profiles.
+
 | Action | Keys / command |
 | --- | --- |
 | Choose a file in Yazi | `j` / `k` or arrows |

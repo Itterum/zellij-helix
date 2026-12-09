@@ -25,3 +25,14 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Run portable tests (Git required; native UI tests are opt-in)
         run: python -m unittest -v
+
+  session-sidebar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build portable session sidebar
+        working-directory: zellij/session-sidebar
+        run: |
+          rustup target add wasm32-wasip1
+          cargo build --locked --release --target wasm32-wasip1

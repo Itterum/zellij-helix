@@ -75,7 +75,8 @@ class WindowsFloatingToolsTests(unittest.TestCase):
                 subprocess.run(["zellij", "--layout-string", backend.layout(root, editor=True),
                                 "attach", "--create-background", session],
                                capture_output=True, check=True, timeout=20,
-                               env={**os.environ, "TERM": "xterm-256color"},
+                               env={key: value for key, value in backend.terminal_environment().items()
+                                    if not key.startswith("ZELLIJ")},
                                creationflags=subprocess.CREATE_NO_WINDOW)
                 with patch.dict(os.environ, {"ZELLIJ_SESSION_NAME": session,
                                              "ZELLIJ_HELIX_EDITOR": "1"}):

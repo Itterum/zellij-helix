@@ -14,6 +14,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent
+PLUGIN_DIR = ROOT / "zellij" / "plugins"
 EDITOR_LABEL = "zellij-helix:editor"
 DIFF_LABEL = "zellij-helix:diff"
 LAZYGIT_LABEL = "zellij-helix:lazygit"
@@ -108,9 +109,13 @@ def zellij(*args, session=None, as_json=False):
     session = session or os.environ.get("ZELLIJ_SESSION_NAME")
     if not session:
         raise RuntimeError("No Zellij session. Run inside Zellij or select --session NAME.")
+    environment = dict(os.environ)
+    # Native Zellij prioritizes the inherited ID over --session. Always target
+    # the selected name, including when called from a different session.
+    environment.pop("ZELLIJ_SESSION_ID", None)
     result = subprocess.run(
         [shutil.which("zellij") or "zellij", "--session", session, "action", *args],
-        capture_output=True, encoding="utf-8", errors="replace", timeout=20,
+        capture_output=True, encoding="utf-8", errors="replace", timeout=20, env=environment,
     )
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or result.stdout.strip())
@@ -257,11 +262,21 @@ def layout(directory, editor=False, profile=None):
         return (f'        pane name={quote(name)} size="{size}%" command={quote(sys.executable)} '
                 f'close_on_exit=true focus={str(focus).lower()} {{\n'
                 f'            args {" ".join(quote(arg) for arg in args)}\n        }}\n')
+    sidebar = PLUGIN_DIR / "session-sidebar.wasm"
     return (f'layout {{\n    tab name={quote(title)} cwd={quote(directory)} {{\n'
+            '        pane size=1 borderless=true {\n            plugin location="tab-bar"\n        }\n'
             '        pane split_direction="vertical" {\n'
+            + (f'            pane name="Sessions" size=24 borderless=true {{\n'
+               f'                plugin location={quote("file:" + sidebar.as_posix())} {{\n'
+               f'                    zellij_command {quote(shutil.which("zellij") or "zellij")}\n'
+               f'                }}\n'
+               f'            }}\n' if sidebar.is_file() else '')
+            + '            pane split_direction="vertical" {\n'
             + pane("Helix" if editor else "Codex", 75, primary, True)
             + pane("Files", 25, files)
-            + '        }\n    }\n}\n')
+            + '            }\n        }\n'
+            + '        pane size=1 borderless=true {\n            plugin location="status-bar"\n        }\n'
+            + '    }\n}\n')
 
 
 def launch(directory, session=None, editor=False, profile=None):
